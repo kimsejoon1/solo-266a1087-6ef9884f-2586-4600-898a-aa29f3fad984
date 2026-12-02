@@ -9,12 +9,14 @@
 """
 
 import asyncio
+import contextlib
 import os
 import socket
 import subprocess
 import sys
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from urllib.request import urlopen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,12 +48,24 @@ class E2ETest(unittest.IsolatedAsyncioTestCase):
     proc_b = None
     port_a = None
     port_b = None
+    base_a = None
+    base_b = None
     client = None
 
     @classmethod
     def setUpClass(cls):
         cls.port_a = _free_port()
         cls.port_b = _free_port()
+        cls.base_a = f"http://127.0.0.1:{cls.port_a}"
+        cls.base_b = f"http://127.0.0.1:{cls.port_b}"
+        # 演练链路计时调小，保证自测快速且确定性：
+        # 实例丢回执响应延迟 3s > web 解除调用超时 1.2s -> 回执确实丢失
+        os.environ["DRILL_RECEIPT_LOSS_DELAY_SECONDS"] = "3"
+        os.environ["DRILL_RELEASE_TIMEOUT_SECONDS"] = "1.2"
+        os.environ["DRILL_CONTROL_TIMEOUT_SECONDS"] = "3"
+        os.environ["DRILL_CONFIRM_TIMEOUT_SECONDS"] = "1.5"
+        os.environ["DRILL_POLL_INTERVAL_SECONDS"] = "0.1"
+        os.environ["DRILL_RECOVERY_GRACE_SECONDS"] = "0.3"
         env_base = dict(os.environ)
         cls.proc_a = subprocess.Popen(
             [
@@ -98,12 +112,13 @@ class E2ETest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         import httpx
-        from web.app import app
+        from web.app import app, drill_manager
 
         self.transport = httpx.ASGITransport(app=app)
         self.client = httpx.AsyncClient(
             transport=self.transport, base_url="http://web"
         )
+        self.drill_manager = drill_manager
 
     async def asyncTearDown(self):
         await self.client.aclose()
@@ -112,6 +127,30 @@ class E2ETest(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post(path, json=body)
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
+
+    async def _drill_status(self):
+        r = await self.client.get("/api/drill/status")
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    async def _wait_drill_phase(self, phases, timeout=18.0):
+        phases = set(phases)
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            last = await self._drill_status()
+            if last["phase"] in phases:
+                return last
+            await asyncio.sleep(0.15)
+        raise AssertionError(
+            f"演练相位未到达 {phases}，最后状态: {last}"
+        )
+
+    async def _cleanup_drill(self):
+        # 每个演练用例结束后取消后台对账任务，避免跨用例/事件循环残留
+        with contextlib.suppress(Exception):
+            await self._post("/api/drill/stop")
+        await self.drill_manager.aclose()
 
     async def test_full_flow(self):
         # 1) 首轮抓取：只建立基线，无窗口可判
@@ -266,6 +305,215 @@ class E2ETest(unittest.IsolatedAsyncioTestCase):
         # B 新增 2 个全达标；A 无新增 -> 全站比例仍由 B 决定
         self.assertEqual(v_recover["total_new"], 2)
         self.assertEqual(v_recover["status"], "go", v_recover["reason"])
+
+    # ---------------- 限时抓取超时演练（真实三进程链路） ----------------
+    async def test_drill_expiry_releases_waiters_while_work_keeps_responding(self):
+        import httpx
+
+        try:
+            # 页面静态资源包含演练面板
+            page = await self.client.get("/")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("btn-drill-start", page.text)
+            js = await self.client.get("/static/app.js")
+            self.assertEqual(js.status_code, 200)
+            self.assertIn("/api/drill/transfer", js.text)
+
+            # 1) 在 instance-a 启动 4s 限时演练
+            start = await self._post(
+                "/api/drill/start", instance_id="instance-a", duration_seconds=4
+            )
+            self.assertEqual(start["phase"], "running")
+            self.assertEqual(start["current"]["instance_id"], "instance-a")
+            token_a = start["current"]["token"]
+
+            async with httpx.AsyncClient(timeout=12.0) as raw:
+                # 一个长超时 /metrics 抓取在卡顿期间挂起，等待放行
+                metrics_waiter = asyncio.create_task(
+                    raw.get(f"{self.base_a}/metrics")
+                )
+                await asyncio.sleep(0.5)
+                self.assertEqual(
+                    (await raw.get(f"{self.base_a}/control/drill/state")).json()[
+                        "in_flight_metrics"
+                    ],
+                    1,
+                )
+
+                # 2) 同一台被卡的实例上 /work 必须照常快速响应
+                t0 = time.time()
+                work = await raw.post(
+                    f"{self.base_a}/work", params={"delay_ms": 10}
+                )
+                self.assertEqual(work.status_code, 200)
+                self.assertLess(time.time() - t0, 3.0)
+
+                # 3) 经核验页抓取一轮：A 超时、整轮证据不足，B 正常
+                r_bad = await self._post("/api/scrape")
+                self.assertFalse(r_bad["valid"])
+                self.assertIn("instance-a", r_bad["invalid_reason"])
+                self.assertIn("超时", r_bad["invalid_reason"])
+
+                # 4) 不做解除，等段到期 -> 会话 completed，A 自行恢复
+                done = await self._wait_drill_phase(("completed",), timeout=15)
+                self.assertEqual(done["current"]["instance_id"], "instance-a")
+                self.assertTrue(
+                    any(e["kind"] == "expired" for e in done["events"])
+                )
+
+                # 5) 到期事件放行仍在等待的长抓取，拿到完整指标 200
+                resp = await asyncio.wait_for(metrics_waiter, timeout=8)
+                self.assertEqual(resp.status_code, 200)
+                self.assertIn("http_request_duration_seconds", resp.text)
+
+                state_a = (
+                    await raw.get(f"{self.base_a}/control/drill/state")
+                ).json()
+                self.assertFalse(state_a["active"])
+                self.assertEqual(state_a["token"], None)
+
+            # 6) 恢复后再抓一轮，两实例重新采齐
+            r_ok = await self._post("/api/scrape")
+            self.assertTrue(r_ok["valid"], r_ok)
+            self.assertEqual(
+                [i["instance_id"] for i in r_ok["instances"]],
+                ["instance-a", "instance-b"],
+            )
+        finally:
+            await self._cleanup_drill()
+
+    async def test_drill_transfer_with_lost_receipt_hands_over_same_duration(self):
+        import httpx
+
+        try:
+            # 1) A 启动 5s 段
+            start = await self._post(
+                "/api/drill/start", instance_id="instance-a", duration_seconds=5
+            )
+            self.assertEqual(start["phase"], "running")
+            token_a = start["current"]["token"]
+
+            # 2) 勾选「模拟解除回执丢失」并转移（不指定目标 -> 另一台 B）
+            tr = await self.client.post(
+                "/api/drill/transfer", json={"lose_receipt": True}
+            )
+            self.assertEqual(tr.status_code, 200, tr.text)
+            tr_body = tr.json()
+            self.assertEqual(tr_body["phase"], "handing_over")
+            self.assertEqual(tr_body["handover"]["from_instance_id"], "instance-a")
+            self.assertEqual(tr_body["handover"]["to_instance_id"], "instance-b")
+            self.assertTrue(tr_body["handover"]["lose_receipt"])
+
+            # 3) 轮询页面同款状态：观察交接阶段，直到 B 以相同时长接手
+            stages = []
+            final = None
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                s = await self._drill_status()
+                h = s.get("handover")
+                if h:
+                    stages.append(h["stage"])
+                if (
+                    s["phase"] == "running"
+                    and s["current"]
+                    and s["current"]["instance_id"] == "instance-b"
+                ):
+                    final = s
+                    break
+                await asyncio.sleep(0.1)
+            self.assertIsNotNone(
+                final, f"B 未接手；观察到的阶段序列: {stages}"
+            )
+            self.assertEqual(final["current"]["duration_seconds"], 5)
+            self.assertNotEqual(final["current"]["token"], token_a)
+            self.assertEqual(final["handover"]["stage"], "done")
+            self.assertFalse(final["handover"]["receipt_received"])
+            self.assertTrue(
+                any(e["kind"] == "receipt_lost" for e in final["events"]),
+                final["events"],
+            )
+            self.assertTrue(
+                any(e["kind"] == "recovered_confirmed" for e in final["events"])
+            )
+            self.assertTrue(
+                any(e["kind"] == "handover_done" for e in final["events"])
+            )
+
+            async with httpx.AsyncClient(timeout=6.0) as raw:
+                # 4) 此时只有 B 的 /metrics 被卡，A 已恢复
+                state_a = (
+                    await raw.get(f"{self.base_a}/control/drill/state")
+                ).json()
+                state_b = (
+                    await raw.get(f"{self.base_b}/control/drill/state")
+                ).json()
+                self.assertFalse(state_a["active"], state_a)
+                self.assertTrue(state_b["active"], state_b)
+                self.assertEqual(state_b["token"], final["current"]["token"])
+
+                # 5) B 上挂一个长抓取；网页点「解除演练」-> 立即放行
+                metrics_waiter = asyncio.create_task(
+                    raw.get(f"{self.base_b}/metrics")
+                )
+                await asyncio.sleep(0.4)
+                t0 = time.time()
+                stopped = await self._post("/api/drill/stop")
+                self.assertEqual(stopped["phase"], "stopped")
+                resp = await asyncio.wait_for(metrics_waiter, timeout=6)
+                self.assertEqual(resp.status_code, 200)
+                self.assertLess(time.time() - t0, 3.0)  # 解除即时放行
+
+                state_b2 = (
+                    await raw.get(f"{self.base_b}/control/drill/state")
+                ).json()
+                self.assertFalse(state_b2["active"])
+
+            status = await self._drill_status()
+            self.assertEqual(status["phase"], "stopped")
+            # 停止后再转移/启动的按钮语义
+            self.assertTrue(status["actions"]["start"])
+            self.assertFalse(status["actions"]["transfer"])
+        finally:
+            await self._cleanup_drill()
+
+    async def test_drill_stale_arm_command_after_expiry_is_discarded(self):
+        import httpx
+
+        # 直接向实例发送一条送达时已过 expires_at 的开启指令
+        past = (datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat()
+        async with httpx.AsyncClient(timeout=5.0) as raw:
+            r = await raw.post(
+                f"{self.base_a}/control/drill/arm",
+                params={
+                    "token": "stale-command-1",
+                    "duration_seconds": 5,
+                    "expires_at": past,
+                },
+            )
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            self.assertFalse(body["armed"])
+            self.assertEqual(body["reason"], "expired_delivery")
+            state = (await raw.get(f"{self.base_a}/control/drill/state")).json()
+            self.assertFalse(state["active"])
+            self.assertNotEqual(state["token"], "stale-command-1")
+
+        # 经网页启动时若实例返回丢弃，状态机呈现 discarded 且不占场
+        try:
+            # 用一个必然已过期的指令无法经网页构造（网页即时发送），
+            # 这里验证正常启动-解除链路不受影响、且一次只跑一场
+            s = await self._post(
+                "/api/drill/start", instance_id="instance-b", duration_seconds=2
+            )
+            self.assertEqual(s["phase"], "running")
+            conflict = await self.client.post(
+                "/api/drill/start",
+                json={"instance_id": "instance-a", "duration_seconds": 2},
+            )
+            self.assertEqual(conflict.status_code, 409)
+            await self._post("/api/drill/stop")
+        finally:
+            await self._cleanup_drill()
 
     async def test_sampler_start_stop(self):
         s = await self._post("/api/sampler/start", interval_seconds=1)

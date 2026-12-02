@@ -70,3 +70,87 @@ th { color: #52606d; font-weight: 600; }
 .detail-table { max-width: 720px; margin: 8px 0; }
 .instance-line { padding: 6px 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .fault-row { margin-top: 12px; border-top: 1px dashed #e3e7ee; padding-top: 12px; }
+
+/* ---------------- 限时抓取超时演练 ---------------- */
+.drill-hint { line-height: 1.7; margin: 0 0 12px; }
+.drill-hint code {
+  background: #eef2f7; border-radius: 4px; padding: 1px 5px; font-size: 12px;
+}
+.check-label {
+  flex-direction: row !important; align-items: center; gap: 6px !important;
+  font-size: 13px; color: #52606d; cursor: pointer; white-space: nowrap;
+}
+.check-label input { min-width: auto; width: 15px; height: 15px; }
+.drill-status {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  margin-top: 14px; padding: 12px 14px;
+  background: #f8fafc; border: 1px solid #e3e7ee; border-radius: 8px;
+}
+.drill-target-text { font-size: 14px; color: #243b53; }
+.drill-countdown { font-size: 13px; color: #7c4a03; font-variant-numeric: tabular-nums; min-width: 78px; }
+.countdown-bar {
+  flex: 1 1 220px; min-width: 180px; height: 8px;
+  background: #e4e7eb; border-radius: 999px; overflow: hidden;
+}
+.countdown-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, #2463b8, #4a90d9);
+  border-radius: 999px; transition: width 0.9s linear;
+}
+.countdown-fill.wait { background: linear-gradient(90deg, #b7791f, #d9b36c); }
+.countdown-fill.done { background: #2f9e57; }
+.countdown-fill.stop { background: #9aa5b1; }
+.countdown-fill.bad { background: #c0392b; }
+.drill-error {
+  margin-top: 10px; padding: 8px 12px; border-radius: 6px;
+  background: #fadcdc; border: 1px solid #d58a8a; color: #7f1d1d; font-size: 13px;
+}
+.handover-box {
+  margin-top: 12px; padding: 12px 14px; border-radius: 8px;
+  background: #fdecc8; border: 1px solid #d9b36c;
+}
+.handover-box.active { box-shadow: 0 0 0 2px rgba(217, 179, 108, 0.25); }
+.handover-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
+.handover-head strong { font-size: 14px; color: #7c4a03; }
+.spin {
+  width: 14px; height: 14px; border: 2px solid #d9b36c; border-top-color: #7c4a03;
+  border-radius: 50%; display: inline-block; animation: drill-spin 0.9s linear infinite;
+}
+@keyframes drill-spin { to { transform: rotate(360deg); } }
+.drill-instances { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.drill-chip {
+  display: inline-block; padding: 5px 11px; border-radius: 999px;
+  background: #e4e7eb; color: #52606d; font-size: 12px;
+  border: 1px solid #cbd2d9; font-variant-numeric: tabular-nums;
+}
+.drill-chip.ok { background: #d6f0dd; border-color: #69b578; color: #14532d; }
+.drill-chip.active { background: #fadcdc; border-color: #d58a8a; color: #7f1d1d; }
+.drill-events-wrap { margin-top: 14px; }
+.drill-events-title { margin-bottom: 6px; }
+.event-log {
+  list-style: none; margin: 0; padding: 0; max-height: 210px; overflow-y: auto;
+  border: 1px solid #edf0f4; border-radius: 8px; background: #fcfdfe;
+}
+.event-log li {
+  display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
+  padding: 6px 12px; border-bottom: 1px solid #f0f2f6; font-size: 12.5px;
+}
+.event-log li:last-child { border-bottom: none; }
+.event-log time { color: #9aa5b1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-kind {
+  display: inline-block; min-width: 92px; text-align: center;
+  padding: 1px 7px; border-radius: 4px; font-size: 11px;
+  background: #e4e7eb; color: #52606d; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ev-kind.armed, .ev-kind.handover_done, .ev-kind.recovered_confirmed, .ev-kind.expired {
+  background: #d6f0dd; color: #14532d;
+}
+.ev-kind.receipt_lost, .ev-kind.transfer_request, .ev-kind.confirming, .ev-kind.recovery_deadline {
+  background: #fdecc8; color: #7c4a03;
+}
+.ev-kind.arm_discarded, .ev-kind.arm_rejected, .ev-kind.error {
+  background: #fadcdc; color: #7f1d1d;
+}
+.ev-kind.stop { background: #e4e7eb; color: #334155; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button:disabled:hover { background: #fff; }

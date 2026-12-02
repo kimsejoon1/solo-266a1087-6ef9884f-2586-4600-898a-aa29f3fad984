@@ -14,6 +14,10 @@ POST /api/sample-request  向实例发送样例请求
 POST /api/control/restart 模拟实例重启（计数器清零，可换分桶）
 POST /api/control/timeout 模拟下一次抓取超时/失败
 GET  /api/instances       实例清单与当前模拟状态
+POST /api/drill/start     启动限时抓取超时演练（选实例+持续秒数）
+POST /api/drill/transfer  把演练交接给另一台（可模拟解除回执丢失）
+POST /api/drill/stop      解除当前演练（立即放行等待中的抓取）
+GET  /api/drill/status    演练相位/当前目标/交接等待状态/事件
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from .evaluation import evaluate
 from .scraper import InstanceConfig, ScrapeStore
+from .drill import DrillError, DrillManager
 
 METRIC_NAME = os.getenv("METRIC_NAME", "http_request_duration_seconds")
 SCRAPE_TIMEOUT = float(os.getenv("SCRAPE_TIMEOUT_SECONDS", "2.0"))
@@ -111,12 +116,17 @@ class Sampler:
 
 store = ScrapeStore(_build_instances(), timeout_seconds=SCRAPE_TIMEOUT)
 sampler = Sampler(store)
+drill_manager = DrillManager(store.instances)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    yield
-    await sampler.stop()
+    await drill_manager.astart()
+    try:
+        yield
+    finally:
+        await sampler.stop()
+        await drill_manager.aclose()
 
 
 app = FastAPI(title="滚动发布放量核验", lifespan=lifespan)
@@ -150,6 +160,16 @@ class TimeoutBody(BaseModel):
     instance_id: str
     mode: str = Field(default="timeout", pattern="^(timeout|error500)$")
     count: int = Field(default=1, ge=1, le=10)
+
+
+class DrillStartBody(BaseModel):
+    instance_id: str
+    duration_seconds: float = Field(default=8, ge=1, le=3600)
+
+
+class DrillTransferBody(BaseModel):
+    target_instance_id: Optional[str] = None
+    lose_receipt: bool = False
 
 
 # ---------------- 取样/抓取 ----------------
@@ -281,6 +301,35 @@ async def simulate_timeout(body: TimeoutBody):
         if resp.status_code >= 400:
             raise HTTPException(502, f"实例返回 {resp.status_code}: {resp.text}")
         return resp.json()
+
+
+# ---------------- 限时抓取超时演练 ----------------
+@app.post("/api/drill/start")
+async def drill_start(body: DrillStartBody):
+    try:
+        return await drill_manager.start(body.instance_id, body.duration_seconds)
+    except DrillError as exc:
+        raise HTTPException(exc.status_code, exc.message)
+
+
+@app.post("/api/drill/transfer")
+async def drill_transfer(body: DrillTransferBody):
+    try:
+        return await drill_manager.transfer(
+            body.target_instance_id, body.lose_receipt
+        )
+    except DrillError as exc:
+        raise HTTPException(exc.status_code, exc.message)
+
+
+@app.post("/api/drill/stop")
+async def drill_stop():
+    return await drill_manager.stop()
+
+
+@app.get("/api/drill/status")
+def drill_status():
+    return drill_manager.status_dict()
 
 
 @app.get("/api/instances")

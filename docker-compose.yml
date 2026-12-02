@@ -6,6 +6,9 @@ services:
       INSTANCE_ID: instance-a
       BUCKET_LAYOUT: v1
       METRIC_NAME: http_request_duration_seconds
+      # 模拟「解除回执丢失」时，解除生效后响应延迟（秒），
+      # 需大于 web 侧 DRILL_RELEASE_TIMEOUT_SECONDS
+      DRILL_RECEIPT_LOSS_DELAY_SECONDS: "4"
     ports:
       - "8001:8000"
 
@@ -16,6 +19,7 @@ services:
       INSTANCE_ID: instance-b
       BUCKET_LAYOUT: v2
       METRIC_NAME: http_request_duration_seconds
+      DRILL_RECEIPT_LOSS_DELAY_SECONDS: "4"
     ports:
       - "8002:8000"
 
@@ -29,5 +33,12 @@ services:
       METRIC_NAME: http_request_duration_seconds
       SCRAPE_INTERVAL_SECONDS: "5"
       SCRAPE_TIMEOUT_SECONDS: "2"
+      # 演练编排：解除调用超时（小于实例回执丢失延迟 4s）、
+      # 恢复确认探针超时、轮询间隔与到期宽限
+      DRILL_RELEASE_TIMEOUT_SECONDS: "2"
+      DRILL_CONTROL_TIMEOUT_SECONDS: "4"
+      DRILL_CONFIRM_TIMEOUT_SECONDS: "2"
+      DRILL_POLL_INTERVAL_SECONDS: "0.25"
+      DRILL_RECOVERY_GRACE_SECONDS: "0.5"
     ports:
       - "8080:8080"

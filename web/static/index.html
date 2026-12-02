@@ -60,7 +60,54 @@
   </section>
 
   <section class="card">
-    <h2>④ 放量判定（可对历史轮次换门槛试算，不回源）</h2>
+    <h2>④ 限时抓取超时演练（两台样例实例）</h2>
+    <p class="muted drill-hint">
+      选一台实例与持续秒数后启动：该实例 <code>/metrics</code> 被限时卡住（抓取超时），
+      而 <code>/work</code> 照常响应；时长到期或手动解除都会立即放行仍在等待的抓取。
+      一场演练全局唯一，任一时刻最多卡住一台。启动后可把演练转到另一台：
+      先确认原实例恢复（或等到原故障到期），另一台再以<b>同样长</b>的时间自动接手。
+    </p>
+    <div class="row">
+      <label>演练目标
+        <select id="drill-instance" data-testid="drill-instance">
+          <option value="instance-a">instance-a</option>
+          <option value="instance-b">instance-b</option>
+        </select>
+      </label>
+      <label>持续秒数 <input id="drill-duration" data-testid="drill-duration" type="number" value="8" min="1" max="3600" step="1" /></label>
+      <button id="btn-drill-start" class="primary" data-testid="btn-drill-start">启动演练</button>
+      <button id="btn-drill-transfer" data-testid="btn-drill-transfer" disabled>转移到另一台</button>
+      <label class="check-label"><input id="drill-lose-receipt" data-testid="drill-lose-receipt" type="checkbox" /> 模拟解除回执丢失</label>
+      <button id="btn-drill-stop" data-testid="btn-drill-stop" disabled>解除演练</button>
+    </div>
+
+    <div id="drill-status" class="drill-status" data-testid="drill-status">
+      <span id="drill-phase" class="pill">空闲</span>
+      <span id="drill-target" class="drill-target-text">当前目标：—</span>
+      <span id="drill-countdown" class="drill-countdown"></span>
+      <div class="countdown-bar"><div id="drill-countdown-fill" class="countdown-fill" style="width:0%"></div></div>
+    </div>
+    <div id="drill-error" class="drill-error hidden" role="alert"></div>
+
+    <div id="drill-handover" class="handover-box hidden" data-testid="drill-handover">
+      <div class="handover-head">
+        <span class="spin" aria-hidden="true"></span>
+        <strong id="drill-handover-title">交接中</strong>
+        <span id="drill-handover-stage" class="pill warn"></span>
+      </div>
+      <div id="drill-handover-msg" class="muted"></div>
+    </div>
+
+    <div id="drill-instances" class="drill-instances" data-testid="drill-instances"></div>
+
+    <div class="drill-events-wrap">
+      <div class="muted drill-events-title">演练事件流水</div>
+      <ul id="drill-events" class="event-log" data-testid="drill-events"></ul>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>⑤ 放量判定（可对历史轮次换门槛试算，不回源）</h2>
     <div class="row">
       <label>抓取轮次 <select id="eval-round"></select></label>
       <label>延迟门槛(ms) <input id="eval-threshold" type="number" value="200" min="0" step="10" /></label>
@@ -72,7 +119,7 @@
   </section>
 
   <section class="card">
-    <h2>⑤ 抓取轮次</h2>
+    <h2>⑥ 抓取轮次</h2>
     <table id="rounds-table">
       <thead>
         <tr><th>轮次</th><th>完成时间(UTC)</th><th>状态</th><th>说明</th></tr>
